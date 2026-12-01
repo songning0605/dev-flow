@@ -11,11 +11,13 @@ Attach this checklist to reviewer subagents alongside `DESIGN_PATH` and `BASE_SH
 - [ ] Implementation matches the selected Approach and Interfaces in `DESIGN_PATH`.
 - [ ] Non-Goals and Anti-Goals were respected.
 - [ ] Any `Ruling:` deviations from the design are sound and clearly explained.
+- [ ] Assertions in `DESIGN_PATH` ("unreachable / impossible / behavior unchanged") were independently verified, not inherited; when merely inherited, mark the finding `引自设计，未独立验证`.
 
 ## 3. Legacy Compatibility & Failure Modes
 - [ ] Existing callers/consumers remain backward-compatible (or migration path is explicitly handled).
 - [ ] Null, empty, or legacy dirty data inputs do not crash or silently corrupt state.
 - [ ] Rollback path is viable (no irreversible destructive change without safeguard).
+- [ ] A pre-existing defect this branch makes user-visible or worse is reported as Must-Fix, not "out of scope".
 
 ## 4. Test Safety Net
 - [ ] Existing legacy behavior modified by this branch is pinned by Characterization Tests.

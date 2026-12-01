@@ -45,6 +45,20 @@ Use `review-checklist.md` in this directory alongside `dev-workflow:requesting-c
     3. **Lens C — Concurrency, Security & Rollback Readiness:** Audits race conditions, error paths, security boundaries, migrations, and whether rollback actually works.
   - Main agent synthesizes all 3 reports, deduplicates, fixes Critical/Important findings with TDD proof, and runs a scoped verification pass.
 
+### Findings Ledger (mandatory for `R1+`: reviewers' output is NOT the verdict)
+
+Collapse every returned finding into one printed table before stating any conclusion:
+
+| Finding (`file:line`) | Lens / Source | Disposition | Why |
+| :--- | :--- | :--- | :--- |
+| ... | A / B / C / 专项 | Fixed / Escalated-to-user / Deferred / Rejected | ... |
+
+Hard rules on the synthesis (they override in-the-moment judgement):
+- Every `Critical (Must Fix)`, `Important (Should Fix)` **and** `Declined to Judge` item from **any** lens appears in the ledger with an explicit disposition. Silently dropping, deferring, or reclassifying a returned finding is a review failure — never a simplification.
+- **An unresolved `Critical`/`Must Fix` blocks the words "passed / Ready / 终审通过".** Report `With Fixes pending: N`, never completion while a Must-Fix is open.
+- **Defer criterion for pre-existing defects:** "pre-existing / out of scope" is valid **only if** this branch does not change the defect's visibility or consequence. If the new feature turns a silent defect into user-visible wrong state (red validation error, hidden value, wrong default), it is **Must-Fix this round**.
+- A report line contradicting a reviewer's finding (e.g. claiming "identical behavior/params" while a lens reported a difference) is an **claim falsification**: restate the finding, never overwrite it.
+
 *(If the harness has no subagent tool, execute the active lens checklist sequentially as a dedicated read-only self-review pass and explicitly disclose "self-review fallback" in the final report.)*
 
 ## Step 3: Finish Branch & Attach Design to PR
@@ -70,6 +84,8 @@ python <plugin-root>/scripts/gen-report.py --repo . --base <BASE_SHA> --head <HE
 and print one visible receipt line: `[Report Gate] changed=<N> | out_of_scope=<M> | noise_excluded=<K> | verify=<FRESH|STALE>` (emit `[Report Gate] SKIP (no python)` **only** if Python 3 is unavailable).
 
 Verify every commit or the PR body clearly links the design so reviewers never have to reverse-engineer intent from raw diffs.
+
+**Post-Review Change Lock:** a verdict covers exactly the tree it was dispatched against. Any code change after that verdict (hotfix, review follow-up, amend) **invalidates the review**, not merely the verification stamp — re-dispatch reviewers scaled to the blast radius (shared / cross-repo / public contract => full `R` level, never "trivial") before re-stamping.
 
 ## Step 4: Log Bounded Workflow Metric (Plan B Evolution Input)
 
