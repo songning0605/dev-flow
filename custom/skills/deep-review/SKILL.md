@@ -22,7 +22,8 @@ Escalation rules (non-negotiable):
 - If any 1 flag is `true`: `R0 -> R1`, `R1 -> R2`.
 - If 2+ flags are `true`: `R1 -> R2`, `R2 -> R3`.
 - Never dispatch an `R1` reviewer when `NO_CHAR_TEST=true`.
-- **Verification Freshness Check *(Graded Gate: `R0` exempt; `R >= 1` or `Legacy Mode` mandatory)*:** You **MUST** run `python <plugin-root>/scripts/verify-basis.py check --repo . --design <DESIGN_PATH>` and print `[Verify Check] FRESH | combined=<16-hex>` (or `STALE` -> re-run verification tests and re-stamp before concluding review; emit `[Verify Check] SKIP (no python)` **only** if Python 3 is unavailable).
+- **Verification Freshness Check *(Graded Gate: `R0` exempt; `R >= 1` or `Legacy Mode` mandatory)*:** You **MUST** run `python <plugin-root>/scripts/verify-basis.py check --repo . --design <DESIGN_PATH>` and print `[Verify Check] FRESH | combined=<16-hex> | reviewed=<HEAD_SHA>` (or `STALE` -> re-run verification tests and re-stamp before concluding review; `UNREVIEWED` -> tests are fresh but nobody reviewed this tree yet, which is what Step 2 is for; emit `[Verify Check] SKIP (no python)` **only** if Python 3 is unavailable).
+- `STALE` and `UNREVIEWED` are different gates and neither implies the other: re-running tests and re-stamping **does not** create reviewer coverage — the tree must be stamped with `--reviewed` by a verdict that actually saw it.
 
 ## Step 2: Execute Review by Depth (`R0-R3`)
 
@@ -54,7 +55,7 @@ Collapse every returned finding into one printed table before stating any conclu
 | ... | A / B / C / 专项 | Fixed / Escalated-to-user / Deferred / Rejected | ... |
 
 Hard rules on the synthesis (they override in-the-moment judgement):
-- Every `Critical (Must Fix)`, `Important (Should Fix)` **and** `Declined to Judge` item from **any** lens appears in the ledger with an explicit disposition. Silently dropping, deferring, or reclassifying a returned finding is a review failure — never a simplification.
+- Every finding from **any** lens that is not an explicit cosmetic `Minor` must appear in the ledger with an explicit disposition — whatever that lens labelled it: `Critical` / `Must Fix` / `Important` / `Should Fix` / `Bug` / `Risk` / `Concern` / `Declined to Judge` / `待验证`. The label taxonomy belongs to the reviewer, not to the synthesizer; re-labelling a `Risk` as "not a finding" is the same failure as dropping it. Silently dropping, deferring, or reclassifying a returned finding is a review failure — never a simplification.
 - **An unresolved `Critical`/`Must Fix` blocks the words "passed / Ready / 终审通过".** Report `With Fixes pending: N`, never completion while a Must-Fix is open.
 - **Defer criterion for pre-existing defects:** "pre-existing / out of scope" is valid **only if** this branch does not change the defect's visibility or consequence. If the new feature turns a silent defect into user-visible wrong state (red validation error, hidden value, wrong default), it is **Must-Fix this round**.
 - A report line contradicting a reviewer's finding (e.g. claiming "identical behavior/params" while a lens reported a difference) is an **claim falsification**: restate the finding, never overwrite it.
@@ -81,11 +82,17 @@ When creating the PR, always include a `## Design & Key Decisions` section in th
 ```bash
 python <plugin-root>/scripts/gen-report.py --repo . --base <BASE_SHA> --head <HEAD_SHA> --design <DESIGN_PATH> --depth "D<x> / R<y>"
 ```
-and print one visible receipt line: `[Report Gate] changed=<N> | out_of_scope=<M> | noise_excluded=<K> | verify=<FRESH|STALE>` (emit `[Report Gate] SKIP (no python)` **only** if Python 3 is unavailable).
+and print one visible receipt line: `[Report Gate] changed=<N> | out_of_scope=<M> | noise_excluded=<K> | verify=<FRESH|STALE> | review=<REVIEWED|UNREVIEWED>` (emit `[Report Gate] SKIP (no python)` **only** if Python 3 is unavailable).
+
+Then seal the verdict with the review stamp — the tree that reviewers actually saw, not the one you verified afterwards:
+```bash
+python <plugin-root>/scripts/verify-basis.py stamp --repo . --design <DESIGN_PATH> --cmd "<VERIFY_CMD>" --reviewed
+```
+and print `[Review Stamp] reviewed=<HEAD_SHA> | verify=FRESH` (emit `[Review Stamp] SKIP (no python)` only if Python 3 is unavailable). `check` afterwards must be `FRESH`; if it reports `UNREVIEWED`, the conclusion no longer covers the tree.
 
 Verify every commit or the PR body clearly links the design so reviewers never have to reverse-engineer intent from raw diffs.
 
-**Post-Review Change Lock:** a verdict covers exactly the tree it was dispatched against. Any code change after that verdict (hotfix, review follow-up, amend) **invalidates the review**, not merely the verification stamp — re-dispatch reviewers scaled to the blast radius (shared / cross-repo / public contract => full `R` level, never "trivial") before re-stamping.
+**Post-Review Change Lock:** a verdict covers exactly the tree it was dispatched against. Any code change after that verdict (hotfix, review follow-up, amend) **invalidates the review**, not merely the verification stamp — re-dispatch reviewers scaled to the blast radius (shared / cross-repo / public contract => full `R` level, never "trivial") before re-stamping. A user-reported bug arriving after the verdict is a **new review round**, never a "trivial fix" (it is exactly how an unreviewed shared-component edit ships).
 
 ## Step 4: Log Bounded Workflow Metric (Plan B Evolution Input)
 

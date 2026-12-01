@@ -8,7 +8,15 @@ Inspired by dsh-dev-hub's verification.mjs:
 
 Usage:
   python3 scripts/verify-basis.py stamp --repo . --design docs/designs/foo.md --cmd "pytest"
+  python3 scripts/verify-basis.py stamp --repo . --design docs/designs/foo.md --cmd "pytest" --reviewed
   python3 scripts/verify-basis.py check --repo . --design docs/designs/foo.md
+
+`check` reports three states:
+- FRESH      (exit 0): design + code unchanged since stamp AND the tree is the one reviewers saw
+- STALE      (exit 2): design/code changed since stamp -> re-run verification and re-stamp
+- UNREVIEWED (exit 3): verification is fresh but no reviewer verdict covers this tree
+  (missing `--reviewed` record, or code changed after the review stamp) -> re-dispatch
+  reviewers before claiming a review conclusion
 """
 
 import argparse
@@ -92,6 +100,14 @@ def compute_repo_fingerprint(repo: Path, design_path: Optional[Path]) -> Dict[st
     }
 
 
+def head_sha(repo: Path) -> str:
+    """Current HEAD short sha (empty when the repo has no commits / not a git repo)."""
+    try:
+        return run_git(repo, ["rev-parse", "--short", "HEAD"]).strip()
+    except SystemExit:
+        return ""
+
+
 def default_state_file(repo: Path) -> Path:
     git_dir = run_git(repo, ["rev-parse", "--git-dir"]).strip()
     if git_dir:
@@ -118,6 +134,11 @@ def main() -> int:
         p.add_argument("--json", action="store_true", dest="as_json")
         if name == "stamp":
             p.add_argument("--cmd", type=str, default="", help="Verification command that passed")
+            p.add_argument(
+                "--reviewed",
+                action="store_true",
+                help="Record that reviewer(s) actually saw this tree (review stamp, not just verification)",
+            )
 
     args = parser.parse_args()
     repo = args.repo.resolve()
@@ -125,17 +146,33 @@ def main() -> int:
     current = compute_repo_fingerprint(repo, args.design.resolve() if args.design else None)
 
     if args.action == "stamp":
+        previous = {}
+        if state_file.is_file():
+            try:
+                previous = json.loads(state_file.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                previous = {}
         record = {
             **current,
             "cmd": args.cmd,
             "stamped_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         }
+        # A verification stamp must never silently mint a review stamp: keep the previous
+        # review record unless the caller explicitly passes --reviewed.
+        for key in ("reviewed_code_hash", "reviewed_head", "reviewed_at"):
+            if key in previous:
+                record[key] = previous[key]
+        if args.reviewed:
+            record["reviewed_code_hash"] = current["code_hash"]
+            record["reviewed_head"] = head_sha(repo)
+            record["reviewed_at"] = record["stamped_at"]
         state_file.parent.mkdir(parents=True, exist_ok=True)
         state_file.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         if args.as_json:
             print(json.dumps({"status": "STAMPED", **record}, ensure_ascii=False, indent=2))
         else:
-            print(f"[verify-basis] STAMPED | combined={current['combined_hash']} | design={current['design_basis_hash']} | code={current['code_hash']}")
+            review_note = f" | reviewed={head_sha(repo)}" if args.reviewed else " | reviewed=unchanged"
+            print(f"[verify-basis] STAMPED | combined={current['combined_hash']} | design={current['design_basis_hash']} | code={current['code_hash']}{review_note}")
         return 0
 
     # check
@@ -151,12 +188,42 @@ def main() -> int:
     if saved.get("code_hash") != current["code_hash"]:
         reasons.append("code_changed")
 
-    if not reasons:
-        out = {"status": "FRESH", "combined_hash": current["combined_hash"], "stamped_at": saved.get("stamped_at"), "cmd": saved.get("cmd", "")}
-        print(json.dumps(out, ensure_ascii=False, indent=2) if args.as_json else f"[verify-basis] FRESH | combined={current['combined_hash']} | cmd={saved.get('cmd', '')}")
-        return 0
+    reviewed_hash = saved.get("reviewed_code_hash")
+    review_reasons: list = []
+    if not reviewed_hash:
+        review_reasons.append("no_review_stamp")
+    elif reviewed_hash != current["code_hash"]:
+        review_reasons.append("code_changed_since_review")
 
-    out = {"status": "STALE", "reasons": reasons, "saved": saved, "current": current}
+    if not reasons:
+        if not review_reasons:
+            out = {
+                "status": "FRESH",
+                "combined_hash": current["combined_hash"],
+                "stamped_at": saved.get("stamped_at"),
+                "cmd": saved.get("cmd", ""),
+                "reviewed_head": saved.get("reviewed_head", ""),
+            }
+            print(
+                json.dumps(out, ensure_ascii=False, indent=2)
+                if args.as_json
+                else f"[verify-basis] FRESH | combined={current['combined_hash']} | reviewed={saved.get('reviewed_head', '')} | cmd={saved.get('cmd', '')}"
+            )
+            return 0
+        out = {"status": "UNREVIEWED", "reasons": review_reasons, "saved": saved, "current": current}
+        print(
+            json.dumps(out, ensure_ascii=False, indent=2)
+            if args.as_json
+            else (
+                f"[verify-basis] UNREVIEWED | reasons={','.join(review_reasons)}"
+                f" | reviewed_head={saved.get('reviewed_head', 'n/a')}"
+                f" | reviewed_code={reviewed_hash or 'n/a'}"
+                f" | code={current['code_hash']}"
+            )
+        )
+        return 3
+
+    out = {"status": "STALE", "reasons": reasons, "review": review_reasons, "saved": saved, "current": current}
     print(json.dumps(out, ensure_ascii=False, indent=2) if args.as_json else f"[verify-basis] STALE | reasons={','.join(reasons)}")
     return 2
 

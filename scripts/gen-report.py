@@ -108,6 +108,8 @@ def generate_report(
     sf = state_file.resolve() if state_file else verify_mod.default_state_file(repo.resolve())
     verify_status = "UNVERIFIED"
     verify_cmd = ""
+    review_status = "UNREVIEWED"
+    reviewed_head = ""
     if sf.is_file():
         saved = json.loads(sf.read_text(encoding="utf-8"))
         cur = verify_mod.compute_repo_fingerprint(repo.resolve(), design_path.resolve() if design_path else None)
@@ -116,12 +118,23 @@ def generate_report(
             verify_status = "FRESH"
         else:
             verify_status = "STALE"
+        # A review stamp covers one exact tree: any later change (even re-stamped verification)
+        # does not re-establish reviewer coverage.
+        reviewed_head = str(saved.get("reviewed_head", ""))
+        if saved.get("reviewed_code_hash") == cur["code_hash"]:
+            review_status = "REVIEWED"
+        elif saved.get("reviewed_code_hash"):
+            review_status = "UNREVIEWED (code changed after review)"
+        else:
+            review_status = "UNREVIEWED (no review stamp)"
 
     boundaries = []
     if not git_ok:
         boundaries.append("Git diff range could not be resolved; file list is incomplete.")
     if verify_status != "FRESH":
         boundaries.append(f"Verification stamp is {verify_status} (re-run tests and stamp before merging).")
+    if not review_status.startswith("REVIEWED"):
+        boundaries.append(f"Review stamp is {review_status} (re-dispatch reviewers for this tree before claiming a verdict).")
     if out_of_scope:
         boundaries.append(f"{len(out_of_scope)} file(s) changed outside Design Doc Scope Lock.")
     if escalations.strip():
@@ -134,6 +147,7 @@ def generate_report(
         f"- **Design Doc:** `{design_rel or 'N/A'}` (Basis Hash: `{design_basis}`)",
         f"- **Workflow Depth:** `{depth}`",
         f"- **Verification Status:** `{verify_status}`" + (f" (`{verify_cmd}`)" if verify_cmd else ""),
+        f"- **Review Status:** `{review_status}`" + (f" (`reviewed={reviewed_head}`)" if reviewed_head else ""),
         "",
         "## Changed Files & Scope Compliance",
     ]
@@ -154,6 +168,8 @@ def generate_report(
         "noise_excluded": noise_files,
         "out_of_scope": out_of_scope,
         "verify_status": verify_status,
+        "review_status": review_status,
+        "reviewed_head": reviewed_head,
         "design_basis_hash": design_basis,
     }
     return "\n".join(lines) + "\n", meta
