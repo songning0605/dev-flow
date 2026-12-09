@@ -163,7 +163,18 @@ def check_plan_b_evolution() -> None:
     import tempfile
     assert (PLUGIN_ROOT / "skills" / "deep-review" / "review-lenses.md").is_file()
     assert "Fast Probe Cap" in (PLUGIN_ROOT / "skills" / "dev-workflow" / "SKILL.md").read_text(encoding="utf-8")
-    assert "[Handoff Gate]" in (PLUGIN_ROOT / "skills" / "deep-review" / "SKILL.md").read_text(encoding="utf-8")
+    review_skill_text = (PLUGIN_ROOT / "skills" / "deep-review" / "SKILL.md").read_text(encoding="utf-8")
+    assert "[Handoff Gate]" in review_skill_text
+    assert "Post-Fix Re-Review Loop" in review_skill_text, "deep-review: bounded whole-branch re-review loop missing"
+    assert "Review round <N>/5" in review_skill_text, "deep-review: per-round findings ledger line missing"
+    assert "Maximum 5 rounds" in review_skill_text, "deep-review: re-review round cap missing"
+    step3 = review_skill_text.split("## Step 3", 1)[1].split("## Step 4", 1)[0]
+    assert step3.index("[Review Stamp]") < step3.index("[Report Gate]"), (
+        "deep-review: the review seal must precede the delivery report, otherwise the report can only read UNREVIEWED"
+    )
+    assert step3.index("gen-report.py") < step3.index("finishing-a-development-branch"), (
+        "deep-review: the delivery report must precede the branch handoff (Option 1 deletes the branch)"
+    )
     assert (PLUGIN_ROOT / "skills" / "retro-evolve" / "SKILL.md").is_file()
     logger = PLUGIN_ROOT / "scripts" / "log-metric.py"
     assert logger.is_file()
@@ -320,9 +331,10 @@ def check_dsh_fusion_tools() -> None:
         subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
         base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
 
-        # Stamp -> FRESH
+        # Stamp -> FRESH (a review seal is required: since the machine-enforced
+        # post-review change lock, check() reports UNREVIEWED without one)
         subprocess.run(
-            [sys.executable, str(PLUGIN_ROOT / "scripts" / "verify-basis.py"), "stamp", "--repo", str(repo), "--design", str(good_design), "--cmd", "pytest"],
+            [sys.executable, str(PLUGIN_ROOT / "scripts" / "verify-basis.py"), "stamp", "--repo", str(repo), "--design", str(good_design), "--cmd", "pytest", "--reviewed"],
             check=True, capture_output=True,
         )
         fresh = subprocess.run(
@@ -355,6 +367,18 @@ def check_dsh_fusion_tools() -> None:
         assert ".DS_Store" in rep_data["noise_excluded"]
         assert "src/orders/extra.py" in rep_data["out_of_scope"]
         assert rep_data["verify_status"] == "FRESH"
+        assert rep_data["review_status"].startswith("UNREVIEWED"), rep_data["review_status"]
+
+        # Sealing with --reviewed must flip the report to REVIEWED on the same tree.
+        subprocess.run(
+            [sys.executable, str(PLUGIN_ROOT / "scripts" / "verify-basis.py"), "stamp", "--repo", str(repo), "--design", str(good_design), "--cmd", "pytest", "--reviewed"],
+            check=True, capture_output=True,
+        )
+        sealed = subprocess.run(
+            [sys.executable, str(PLUGIN_ROOT / "scripts" / "gen-report.py"), "--repo", str(repo), "--base", base_sha, "--head", "HEAD", "--design", str(good_design), "--depth", "D2 / R2", "--json"],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        assert json.loads(sealed.stdout)["review_status"] == "REVIEWED", sealed.stdout
     for rel, gate_tag in [
         ("skills/dev-workflow/SKILL.md", "[Recon Gate]"),
         ("skills/brainstorming/SKILL.md", "[Recon Gate]"),
@@ -362,6 +386,7 @@ def check_dsh_fusion_tools() -> None:
         ("skills/legacy-impl/SKILL.md", "[Verify Stamp]"),
         ("skills/deep-review/SKILL.md", "[Verify Check]"),
         ("skills/deep-review/SKILL.md", "[Report Gate]"),
+        ("skills/deep-review/SKILL.md", "[Review Stamp]"),
     ]:
         assert gate_tag in (PLUGIN_ROOT / rel).read_text(encoding="utf-8"), f"Missing {gate_tag} in {rel}"
     print("OK: dsh-dev-hub fusion scripts (repo-recon, check-design, verify-basis, gen-report) passed")
