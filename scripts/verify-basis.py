@@ -84,12 +84,19 @@ def compute_repo_fingerprint(repo: Path, design_path: Optional[Path]) -> Dict[st
         if is_noise_path(rel):
             continue
         p = repo / rel
-        if p.is_file() and p.stat().st_size <= 512 * 1024:
-            code_hasher.update(b"\0FILE:")
-            code_hasher.update(rel.encode("utf-8"))
-            code_hasher.update(b"\0")
-            code_hasher.update(p.read_bytes())
-
+        if not p.is_file():
+            continue
+        code_hasher.update(b"\0FILE:")
+        code_hasher.update(rel.encode("utf-8"))
+        code_hasher.update(b"\0")
+        try:
+            with p.open("rb") as fh:
+                chunk = fh.read(64 * 1024)
+                while chunk:
+                    code_hasher.update(chunk)
+                    chunk = fh.read(64 * 1024)
+        except OSError:
+            code_hasher.update(b"\0UNREADABLE")
     code_hash = code_hasher.hexdigest()[:16]
     combined = hashlib.sha256(f"{design_hash}:{code_hash}".encode("utf-8")).hexdigest()[:16]
     return {
@@ -149,7 +156,8 @@ def main() -> int:
         previous = {}
         if state_file.is_file():
             try:
-                previous = json.loads(state_file.read_text(encoding="utf-8"))
+                parsed = json.loads(state_file.read_text(encoding="utf-8"))
+                previous = parsed if isinstance(parsed, dict) else {}
             except (json.JSONDecodeError, OSError):
                 previous = {}
         record = {
@@ -181,7 +189,19 @@ def main() -> int:
         print(json.dumps(out, ensure_ascii=False, indent=2) if args.as_json else "[verify-basis] STALE | reason=no_stamp")
         return 2
 
-    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    try:
+        saved = json.loads(state_file.read_text(encoding="utf-8"))
+        if not isinstance(saved, dict):
+            raise ValueError(f"expected JSON object, got {type(saved).__name__}")
+    except (json.JSONDecodeError, OSError, ValueError) as exc:
+        # A truncated state file must degrade, not crash the gate: treat it as STALE.
+        out = {"status": "STALE", "reason": "corrupt_state_file", "error": str(exc), "current": current}
+        print(
+            json.dumps(out, ensure_ascii=False, indent=2)
+            if args.as_json
+            else "[verify-basis] STALE | reason=corrupt_state_file (re-run tests and re-stamp)"
+        )
+        return 2
     reasons = []
     if saved.get("design_basis_hash") != current["design_basis_hash"]:
         reasons.append("design_changed")

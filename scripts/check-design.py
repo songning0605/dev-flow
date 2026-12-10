@@ -27,9 +27,27 @@ PLACEHOLDER_PATTERNS = [
 
 SQUASH_RE = re.compile(r"[\s，。！？；、,.!?;:：\"'“”‘’（）()\[\]【】<>《》\-—_~·`]+")
 BACKTICK_PATH_RE = re.compile(r"`([^`\n]+)`")
-LINE_SUFFIX_RE = re.compile(r":\d+(?:-\d+)?$")
+LINE_SUFFIX_RE = re.compile(r":\d+(?:[-,]\d+)*$")
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 UNFILLED_BASIS_HASH = "<populated by check-design.py>"
+
+
+def fence_advance(line: str, marker: Optional[str]) -> Tuple[bool, Optional[str]]:
+    """Advance CommonMark fence state by one line: `(is_fence_line, new_marker)`.
+
+    A closing fence must reuse the opener's character and be at least as long, so a ```` block
+    survives a nested ``` sample. Single source of truth for `parse_sections`, `extract_scope_files`
+    and the placeholder scan — they must agree on what counts as fenced content.
+    """
+    m = FENCE_RE.match(line)
+    if not m:
+        return False, marker
+    candidate = m.group(1)
+    if marker is None:
+        return True, candidate
+    if candidate[0] == marker[0] and len(candidate) >= len(marker):
+        return True, None
+    return True, marker
 
 
 def normalize_scope_path(raw: str) -> str:
@@ -67,14 +85,22 @@ def parse_sections(markdown: str) -> Dict[str, str]:
     sections: Dict[str, str] = {}
     current_key: Optional[str] = None
     buf: List[str] = []
+    fence_marker: Optional[str] = None
     for line in markdown.replace("\r\n", "\n").splitlines():
-        m = re.match(r"^##\s+(.+?)\s*$", line)
-        if m:
+        is_fence, fence_marker = fence_advance(line, fence_marker)
+        if is_fence:
             if current_key is not None:
-                sections[current_key] = "\n".join(buf).strip()
-            current_key = m.group(1).strip()
-            buf = []
-        elif current_key is not None:
+                buf.append(line)
+            continue
+        if fence_marker is None:
+            m = re.match(r"^##\s+(.+?)\s*$", line)
+            if m:
+                if current_key is not None:
+                    sections[current_key] = "\n".join(buf).strip()
+                current_key = m.group(1).strip()
+                buf = []
+                continue
+        if current_key is not None:
             buf.append(line)
     if current_key is not None:
         sections[current_key] = "\n".join(buf).strip()
@@ -106,25 +132,108 @@ def detect_mode_from_doc(markdown: str) -> str:
     return m.group(1).lower() if m else "legacy"
 
 
-def extract_scope_files(design_section_body: str) -> List[str]:
+SCOPE_TRIGGER_RE = re.compile(r"Files to (Create|Modify)|文件改动|文件变更|文件修改|范围锁定|Scope Lock", re.I)
+NON_PATH_TOKEN_RE = re.compile(r"[ \t()[\]<>,;`|]|://")
+SCOPE_EXTS = {
+    "py", "pyi", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "go", "rs", "java", "kt", "kts",
+    "rb", "php", "cs", "cpp", "cc", "c", "h", "hpp", "sh", "bash", "ps1", "bat", "sql", "json", "jsonc",
+    "yaml", "yml", "toml", "ini", "env", "conf", "cfg", "xml", "html", "css", "scss", "sass", "less", "md",
+    "mdx", "txt", "lock", "gradle", "properties", "mjsx", "mod", "proto", "tf", "tfvars", "hcl", "graphql",
+    "gql", "csv", "svg", "png", "wasm", "swift", "dart", "scala", "lua", "ipynb", "pbxproj", "xcodeproj",
+}
+# Real artifacts that carry no extension at all (a scope entry such as `Makefile` must stay matchable).
+SCOPE_BARE_NAMES = {
+    "makefile", "dockerfile", "license", "licence", "procfile", "gemfile", "rakefile", "jenkinsfile",
+    "justfile", "vagrantfile", "brewfile", "codeowners", "tsconfig", "jsconfig", "cargo", "notice",
+}
+
+
+def is_scope_token(raw: str) -> bool:
+    """A Scope Lock entry is a path, not a prose identifier (`user.get_name()`, `config.timeout`).
+
+    Prose listings are legitimate (`**新建**：a.ts、b.ts`), so the block stays open like it always did;
+    the discriminator is the token shape: any path with a separator, any dotfile, or a name with a
+    plausible extension. Rejected tokens are reported as one aggregated warning, never dropped silently.
+    """
+    if not raw or raw == "..." or len(raw) < 2 or NON_PATH_TOKEN_RE.search(raw):
+        return False
+    if raw.endswith("/"):          # directory entry: `src/`, `apps/`, `src/orders/`
+        return True
+    name = raw.rstrip("*")
+    if name.startswith(".") or "/" in name:
+        return True
+    if name.lower() in SCOPE_BARE_NAMES:
+        return True
+    if "." not in name:
+        return False
+    ext = name.rsplit(".", 1)[-1].lower()
+    return ext in SCOPE_EXTS
+
+
+BRACE_RE = re.compile(r"\{([^{}]*)\}")
+MAX_SCOPE_EXPANSION = 200
+
+
+def expand_braces(token: str, limit: int = MAX_SCOPE_EXPANSION) -> List[str]:
+    """`src/{a,b}.ts` -> `src/a.ts`, `src/b.ts`: a scope entry `gen-report.py` can actually prefix-match."""
+    m = BRACE_RE.search(token)
+    if not m:
+        return [token]
+    out: List[str] = []
+    for alt in m.group(1).split(","):
+        if not alt.strip():
+            continue
+        expanded = token[: m.start()] + alt.strip() + token[m.end():]
+        for item in expand_braces(expanded, limit):
+            out.append(item)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def extract_scope_files(design_section_body: str, rejected: Optional[List[str]] = None) -> List[str]:
     files: List[str] = []
     in_scope_block = False
+    fence_marker: Optional[str] = None
     for line in design_section_body.splitlines():
-        if re.search(r"Files to (Create|Modify)|文件改动|文件变更|文件修改|范围锁定|Scope Lock", line, re.I):
-            in_scope_block = True
-            for match in BACKTICK_PATH_RE.findall(line):
-                raw = match.strip()
-                if raw and raw != "..." and ("/" in raw or "." in raw):
-                    files.append(normalize_scope_path(raw))
-            continue
-        if in_scope_block:
-            if re.match(r"^\s*-\s+\*\*", line) and not re.search(r"Files to (Create|Modify)|文件改动|文件变更|文件修改|范围锁定|Scope Lock", line, re.I):
-                in_scope_block = False
+        is_fence, fence_marker = fence_advance(line, fence_marker)
+        if is_fence:
+            continue                       # the fence marker line itself carries no entry
+        in_fence = fence_marker is not None
+        is_trigger = bool(SCOPE_TRIGGER_RE.search(line))
+        if in_fence:
+            # A fenced list inside the block is legitimate (`\`\`\`text` + backticked paths), but fenced
+            # content after the block closed is an example and must not leak paths back in.
+            if not in_scope_block:
                 continue
-            for match in BACKTICK_PATH_RE.findall(line):
-                raw = match.strip()
-                if raw and raw != "..." and ("/" in raw or "." in raw):
-                    files.append(normalize_scope_path(raw))
+        elif is_trigger:
+            in_scope_block = True
+        elif not in_scope_block:
+            continue
+        elif re.match(r"^\s*#{1,6}\s+", line):
+            in_scope_block = False
+            continue
+        found: List[str] = []
+        rejected_here: List[str] = []
+        for match in BACKTICK_PATH_RE.findall(line):
+            path = normalize_scope_path(match.strip())
+            if "{" in path:
+                expanded = [p for p in expand_braces(path) if is_scope_token(p)]
+                if expanded:
+                    found.extend(expanded)
+                    continue
+            if is_scope_token(path):
+                found.append(path)
+            elif re.search(r"[A-Za-z0-9]", path) and ("/" in path or "." in path):
+                rejected_here.append(path)
+        # A bold bullet that carries no path is the next template bullet (`- **Key Interfaces…:**`):
+        # it ends the block, and its identifiers are prose rather than Scope Lock entries. One that
+        # does carry paths is a labelled entry (`- **订单**: `src/order.py``) and stays inside.
+        if not in_fence and not found and not is_trigger and re.match(r"^\s*[-*+]\s+\*\*", line):
+            in_scope_block = False
+        elif rejected is not None:
+            rejected.extend(rejected_here)
+        files.extend(found)
     seen = set()
     ordered = []
     for f in files:
@@ -199,13 +308,11 @@ def check_design_file(path: Path, raw_request: str = "", mode_override: Optional
     fence_marker: Optional[str] = None
     fence_line = 0
     for idx, ln in enumerate(text.splitlines(), start=1):
-        fence = FENCE_RE.match(ln)
-        if fence:
-            marker = fence.group(1)
-            if fence_marker is None:
-                fence_marker, fence_line = marker, idx
-            elif marker[0] == fence_marker[0] and len(marker) >= len(fence_marker):
-                fence_marker = None
+        is_fence, new_marker = fence_advance(ln, fence_marker)
+        if is_fence:
+            if fence_marker is None and new_marker is not None:
+                fence_line = idx
+            fence_marker = new_marker
             continue
         if fence_marker is not None:
             continue
@@ -218,12 +325,20 @@ def check_design_file(path: Path, raw_request: str = "", mode_override: Optional
             warnings.append(f"Line {idx} looks like an unfilled placeholder: {ln.strip()[:80]}")
     if fence_marker is not None:
         warnings.append(
-            f"Unclosed code fence opened at line {fence_line}; "
-            "placeholder scan was truncated after it."
+            f"Unclosed code fence opened at line {fence_line}; placeholder scan was truncated after it, and "
+            f"every `##` section heading below that line was ignored when parsing sections — a "
+            f"'Missing required section' error is most likely this fence, not a missing section."
         )
 
     _, design_body = find_section(sections, "detailed design")
-    scope_files = extract_scope_files(design_body)
+    rejected_tokens: List[str] = []
+    scope_files = extract_scope_files(design_body, rejected_tokens)
+    if rejected_tokens:
+        shown = ", ".join(f"`{t}`" for t in rejected_tokens[:3])
+        warnings.append(
+            f"{len(rejected_tokens)} backticked token(s) in the Scope Lock area were not treated as file paths"
+            f" (e.g. {shown}); if one is a real file, write it as an explicit path or extend SCOPE_EXTS/SCOPE_BARE_NAMES."
+        )
     if mode == "legacy" and not scope_files:
         warnings.append("No concrete file paths found under 'Files to Create / Files to Modify (Scope Lock)' (范围锁定).")
 

@@ -67,6 +67,66 @@ def git_changed_files(repo: Path, base: str, head: str) -> Tuple[List[Dict[str, 
     return out, True
 
 
+def glob_regex(pattern: str) -> "re.Pattern[str]":
+    """Gitignore-style glob: `*` stays inside one path segment, `**` crosses them (`src/**`)."""
+    out = ""
+    for part in re.split(r"(\*\*/|\*\*|\*|\?)", pattern):
+        if part == "**/":
+            out += "(?:.*/)?"
+        elif part == "**":
+            out += "[^\n]*"
+        elif part == "*":
+            out += "[^/]*"
+        elif part == "?":
+            out += "[^/]"
+        else:
+            out += re.escape(part)
+    return re.compile("^" + out + "$")
+
+
+WORKTREE_STATUS_MAP = {"M": "Modified", "A": "Added", "D": "Deleted", "R": "Renamed", "C": "Copied", "??": "Untracked"}
+
+
+def worktree_status(code: str) -> str:
+    key = code if code in WORKTREE_STATUS_MAP else code[:1]
+    return WORKTREE_STATUS_MAP.get(key, code)
+
+
+def git_rev(repo: Path, ref: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "rev-parse", ref],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def git_worktree_files(repo: Path) -> List[Dict[str, str]]:
+    """Uncommitted changes (staged, unstaged, untracked) that `base..head` cannot see."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "-c", "core.quotepath=false", "status", "--porcelain", "-z", "--untracked-files=all"],
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    out: List[Dict[str, str]] = []
+    entries = [e for e in proc.stdout.split("\0") if e.strip()]
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        code = entry[:2].strip()
+        path = entry[3:].replace("\\", "/")
+        i += 1
+        # -z emits a rename/copy source path as its own NUL-separated record.
+        if code[:1] in ("R", "C") and i < len(entries):
+            old_path = entries[i].replace("\\", "/")
+            i += 1
+            if old_path and old_path != path:
+                out.append({"status": "Worktree: " + worktree_status(code), "path": old_path})
+        if path:
+            out.append({"status": "Worktree: " + worktree_status(code), "path": path})
+    return out
+
+
 def generate_report(
     repo: Path,
     base: str,
@@ -79,6 +139,11 @@ def generate_report(
     raw_files, git_ok = git_changed_files(repo, base, head)
     clean_files = [f for f in raw_files if not is_noise_path(f["path"])]
     noise_files = [f["path"] for f in raw_files if is_noise_path(f["path"])]
+    worktree_files = [f for f in git_worktree_files(repo) if not is_noise_path(f["path"])]
+    head_is_current = bool(git_rev(repo, "HEAD")) and git_rev(repo, head) == git_rev(repo, "HEAD")
+    if head_is_current:
+        known = {f["path"] for f in clean_files}
+        clean_files += [f for f in worktree_files if f["path"] not in known]
 
     scope_files: List[str] = []
     design_rel = ""
@@ -98,10 +163,22 @@ def generate_report(
         allowed = set(scope_files)
         if design_rel:
             allowed.add(design_rel)
+        glob_patterns = [glob_regex(s) for s in allowed if "*" in s or "?" in s]
+        # A dir prefix must look like a directory (`src/`, `src/orders`) — a bare artifact name
+        # (`Makefile`) must stay exact-match only, never allow `Makefile/x.py`.
+        dir_prefixes = [
+            s.rstrip("/") for s in allowed
+            if "*" not in s and "?" not in s and (s.endswith("/") or ("/" in s and not Path(s).suffix))
+        ]
         for f in clean_files:
             p = f["path"]
-            if p not in allowed and not any(p.startswith(s.rstrip("/") + "/") for s in allowed if not Path(s).suffix):
-                out_of_scope.append(p)
+            if p in allowed:
+                continue
+            if any(g.match(p) for g in glob_patterns):
+                continue
+            if any(p.startswith(d + "/") for d in dir_prefixes):
+                continue
+            out_of_scope.append(p)
 
     # Check verification stamp freshness
     verify_mod = load_module("verify_basis", "verify-basis.py")
@@ -111,7 +188,11 @@ def generate_report(
     review_status = "UNREVIEWED"
     reviewed_head = ""
     if sf.is_file():
-        saved = json.loads(sf.read_text(encoding="utf-8"))
+        try:
+            parsed = json.loads(sf.read_text(encoding="utf-8"))
+            saved = parsed if isinstance(parsed, dict) else {}
+        except (json.JSONDecodeError, OSError):
+            saved = {}
         cur = verify_mod.compute_repo_fingerprint(repo.resolve(), design_path.resolve() if design_path else None)
         verify_cmd = str(saved.get("cmd", ""))
         if saved.get("design_basis_hash") == cur["design_basis_hash"] and saved.get("code_hash") == cur["code_hash"]:
@@ -131,6 +212,23 @@ def generate_report(
     boundaries = []
     if not git_ok:
         boundaries.append("Git diff range could not be resolved; file list is incomplete.")
+    if design_path and design_path.is_file() and not scope_files:
+        boundaries.append(
+            "The Design Doc has no parseable Scope Lock entries; the out-of-scope audit is disabled "
+            "(anything `out_of_scope=0` here means 'not checked', not 'clean')."
+        )
+    if not head_is_current:
+        boundaries.append(
+            f"Verification/review status describes the current worktree, not {base}..{head}."
+        )
+    if worktree_files and not head_is_current:
+        boundaries.append(
+            f"{len(worktree_files)} uncommitted worktree file(s) are outside {base}..{head}; the scope audit covers that range only."
+        )
+    elif worktree_files:
+        boundaries.append(
+            f"{len(worktree_files)} uncommitted worktree file(s) are included in the scope audit (marked `Worktree`)."
+        )
     if verify_status != "FRESH":
         boundaries.append(f"Verification stamp is {verify_status} (re-run tests and stamp before merging).")
     if not review_status.startswith("REVIEWED"):

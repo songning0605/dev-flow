@@ -146,10 +146,11 @@ flowchart LR
 | `missed_by_design` | 布尔值 | `true` | `false` | 标记 Review 阶段是否抓出了设计阶段漏掉的重大问题 | 
 | `ruling_count` | 非负整数 | `>= 0` | 衡量实现期偏离设计的频次 | 
 | `friction_tags` | 短标签数组 | 最多 3 个标签，每个 ≤ 32 字符；**禁止代码/diff/路径** | 归类跨项目重复出现的人工纠偏与流程摩擦 | 
+| `tags_truncated` | 可选布尔值 | 仅在触发字节上限裁剪时写入 `true` | 标记本条记录因超 500 字节预算丢弃了部分/全部 `friction_tags` | 
 
 ### 6.3 防日志爆炸与防上下文爆炸护栏
 
-1. **硬字节上限**：`scripts/log-metric.py` 在写入前强制校验单行 UTF-8 字节数 **≤ 500 字节**，超限直接拒绝写入（按每天 3 个任务计，一年约 400 KB）。
+1. **硬字节上限**：`scripts/log-metric.py` 在写入前强制保证单行 UTF-8 字节数 **≤ 500 字节**——若多字节标签导致超限，先按整条顺序丢弃尾部 `friction_tags` 并标记 `tags_truncated: true`（不截断单个标签以免破坏聚合分组），仍超限才拒绝写入（按每天 3 个任务计，一年约 400 KB）。
 
 2. **滑动窗口读取**：`retro-evolve` 禁止直接读取整个 JSONL 文件，强制通过 `log-metric.py tail -n 30` 只取最近 30 条记录，确保复盘上下文开销恒定在几 KB 以内。
 

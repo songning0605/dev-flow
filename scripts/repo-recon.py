@@ -45,7 +45,7 @@ EN_STOP_WORDS: Set[str] = {
 }
 
 BUG_WORDS = [
-    "bug", "fix", "error", "crash", "fail", "regression", "timeout", "500", "404",
+    "bug", "fix", "error", "crash", "fail", "debug", "regression", "timeout", "500", "404",
     "修复", "报错", "异常", "崩溃", "失败", "不生效", "不工作", "回归", "排查", "定位", "错误", "超时", "卡住", "错乱", "不一致", "重复",
 ]
 REFACTOR_WORDS = [
@@ -56,31 +56,71 @@ FEATURE_WORDS = [
     "feature", "implement", "support", "integrate", "migrate", "extend",
     "新增", "支持", "需求", "功能", "实现", "加一个", "增加", "接入", "改造", "优化", "迁移", "扩展",
 ]
-ANALYSIS_WORDS = [
-    "analyze", "audit", "investigate", "explain", "trace", "read-only",
-    "分析", "梳理", "盘点", "调研", "评估", "诊断", "解释", "说明一下", "看看", "为什么", "调用链", "只读",
-]
 
 IMPORT_LINE_RE = re.compile(r"^\s*(package|import|from\s+\S+\s+import)\b")
 BUILD_ARTIFACT_RE = re.compile(r"(^|/)(lib|dist|build|out|target|coverage)/|\.min\.js$", re.I)
 CODE_PATH_RE = re.compile(r"\.(java|kt|ts|tsx|js|jsx|mjs|vue|py|go|rs|rb|php|cs|cpp|c)$", re.I)
 
 
+ASCII_WORD_RE = re.compile(r"[a-z0-9]+")
+# Inquiry verbs (what the user wants to KNOW). `只读`/`read-only` are excluded on purpose: they are
+# also ordinary domain nouns ("a read-only DB account"), so they cannot decide intent by themselves.
+INQUIRY_WORDS = [
+    "analyze", "audit", "investigate", "explain", "trace", "review", "compare", "diagnose",
+    "分析", "梳理", "盘点", "调研", "评估", "诊断", "解释", "说明一下", "看看", "为什么", "调用链", "排查", "查一下", "怎么",
+]
+READONLY_MARKERS = ("只读", "read-only", "readonly", "no code changes", "不改代码", "勿改代码", "不要改代码", "不要修改", "不修改", "勿修改")
+CHANGE_VERBS = [
+    "fix", "refactor", "implement", "add", "support", "integrate", "migrate", "extend", "rewrite", "rename", "cleanup",
+    "change", "make", "enable", "disable", "expose", "convert", "replace", "remove", "drop",
+    "update", "edit", "document", "write",
+    "修复", "修一下", "修掉", "重构", "重写", "实现", "新增", "增加", "支持", "接入", "改造", "优化", "迁移", "扩展",
+    "拆分", "解耦", "提取", "抽取", "重命名", "整理代码", "清理代码", "替换实现", "模块化", "去重", "简化",
+    "修改", "改成", "加上", "删除", "去掉", "移除", "更新", "补充", "编写", "记录",
+]
+
+
+def count_hits(words: List[str], text: str) -> int:
+    """ASCII keywords match on word boundaries plus common inflections ('error' ~ 'errors'),
+    so 'fix' no longer matches 'prefix' while 'crashes'/'errors'/'debugging' still count as bugs."""
+    hits = 0
+    for w in words:
+        if ASCII_WORD_RE.fullmatch(w):
+            if re.search(rf"(?<![A-Za-z0-9_]){re.escape(w)}(?:s|es|ed|ing|d|ure|ures|ging|ged|ger|gers)?(?![A-Za-z0-9_])", text):
+                hits += 1
+        elif w in text:
+            hits += 1
+    return hits
+
+
 def detect_intent(description: str, fallback: str = "feature") -> str:
     text = (description or "").strip().lower()
     if not text:
         return fallback
-    bug_score = sum(1 for w in BUG_WORDS if w in text)
-    refactor_score = sum(1 for w in REFACTOR_WORDS if w in text)
-    feature_score = sum(1 for w in FEATURE_WORDS if w in text)
+    bug_score = count_hits(BUG_WORDS, text)
+    refactor_score = count_hits(REFACTOR_WORDS, text)
+    feature_score = count_hits(FEATURE_WORDS, text)
+    # Symptom words (bug/error/crash/404) describe what hurts; change verbs decide what to DO.
+    # A read-only/analysis request may legitimately name symptoms, so only verbs block the override.
+    verb_text = text
+    for marker in READONLY_MARKERS:   # "no code changes" is the absence of a verb, not the verb "change"
+        verb_text = verb_text.replace(marker, " ")
+    verb_score = count_hits(CHANGE_VERBS, verb_text)
+    inquiry_score = count_hits(INQUIRY_WORDS, text)
+    explicit_readonly = any(m in text for m in READONLY_MARKERS)
+    # A pure question ("排查一下 500", "为什么崩溃") is analysis. Once a change verb appears the
+    # request is actionable, and analysis must not shadow the defect/change intent.
+    if verb_score == 0 and inquiry_score > 0:
+        return "analysis"
+    if refactor_score > 0 and refactor_score >= feature_score and refactor_score >= bug_score:
+        return "refactor"
     if bug_score > 0 and bug_score >= refactor_score:
         return "bug"
-    if refactor_score > 0 and refactor_score >= feature_score:
-        return "refactor"
     if feature_score > 0:
         return "feature"
-    analysis_score = sum(1 for w in ANALYSIS_WORDS if w in text)
-    return "analysis" if analysis_score > 0 else fallback
+    if verb_score == 0 and explicit_readonly:
+        return "analysis"
+    return fallback
 
 
 def extract_tokens(description: str, max_tokens: int = 30) -> List[str]:

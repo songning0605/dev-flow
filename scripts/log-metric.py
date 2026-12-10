@@ -11,6 +11,7 @@ Guarantees:
 import argparse
 import datetime as dt
 import json
+import os
 import sys
 from pathlib import Path
 from typing import List
@@ -93,6 +94,17 @@ def append_entry(log_path: Path, args: argparse.Namespace) -> None:
         "friction_tags": tags,
     }
     line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
+    # Every individual field is within its documented limit, so the 500-byte budget must be met here
+    # rather than by rejecting an otherwise valid entry: drop whole tags first (a truncated tag is
+    # worse than no tag for retro-evolve's identical-tag grouping), then shrink the remainder.
+    if len(line.encode("utf-8")) > MAX_LINE_BYTES:
+        entry["tags_truncated"] = True
+        while len(line.encode("utf-8")) > MAX_LINE_BYTES and entry["friction_tags"]:
+            entry["friction_tags"].pop()
+            line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
+        if not entry["friction_tags"]:
+            entry.pop("friction_tags", None)
+            line = json.dumps(entry, ensure_ascii=False, separators=(",", ":"))
     if len(line.encode("utf-8")) > MAX_LINE_BYTES:
         raise ValueError(f"Metric line exceeds {MAX_LINE_BYTES} bytes")
 
@@ -107,11 +119,19 @@ def tail_entries(log_path: Path, n: int) -> None:
         print("[]")
         return
     lines = [ln for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    recent = [json.loads(ln) for ln in lines[-max(1, n):]]
+    recent = []
+    for ln in lines[-max(1, n):]:
+        try:
+            recent.append(json.loads(ln))
+        except json.JSONDecodeError:
+            # A corrupt line must not take down the whole read.
+            print(f"WARN: skipping corrupt metrics line: {ln[:40]}", file=sys.stderr)
     print(json.dumps(recent, ensure_ascii=False, indent=2))
 
 
 def rotate_log(log_path: Path, keep: int) -> None:
+    if keep < 0:
+        raise ValueError("--keep must be >= 0")
     if not log_path.is_file():
         print("No active metrics file to rotate.")
         return
@@ -126,7 +146,10 @@ def rotate_log(log_path: Path, keep: int) -> None:
     with archive_path.open("a", encoding="utf-8", newline="\n") as f:
         for ln in to_archive:
             f.write(ln + "\n")
-    log_path.write_text("\n".join(to_keep) + ("\n" if to_keep else ""), encoding="utf-8")
+    # Atomic swap: an interrupted rotate can leave a stale .tmp, never a half-written active log.
+    tmp_path = log_path.with_name(log_path.name + ".tmp")
+    tmp_path.write_text("\n".join(to_keep) + ("\n" if to_keep else ""), encoding="utf-8")
+    os.replace(tmp_path, log_path)
     print(f"Archived {len(to_archive)} lines -> {archive_path}; kept {len(to_keep)} active lines.")
 
 
@@ -167,7 +190,11 @@ def main() -> int:
     elif args.cmd == "tail":
         tail_entries(args.file, args.n)
     elif args.cmd == "rotate":
-        rotate_log(args.file, args.keep)
+        try:
+            rotate_log(args.file, args.keep)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
     return 0
 
 
