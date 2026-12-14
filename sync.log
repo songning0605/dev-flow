@@ -1,0 +1,61 @@
+Cloning into '/tmp/superpowers-sync-rb_aj7g1'...
+=== 1. Validating JSON manifests & configs ===
+OK: .claude-plugin/plugin.json
+OK: .claude-plugin/marketplace.json
+OK: .cursor-plugin/marketplace.json
+OK: .agents/plugins/marketplace.json
+OK: .cursor-plugin/plugin.json
+OK: .codex-plugin/plugin.json
+OK: gemini-extension.json
+OK: package.json
+OK: hooks/hooks.json
+OK: hooks/hooks-cursor.json
+OK: upstream.lock
+OK: vendor-manifest.json
+OK: custom/patches/patches.json
+=== 2. Validating all 18 bundled SKILL.md frontmatters ===
+OK: verified all 18 skills
+=== 3. Verifying zero leftover 'superpowers:' namespace references ===
+OK: zero external superpowers: references (100% standalone)
+=== 4. Verifying legacy & workflow patches took effect ===
+OK: all patches verified in built skills/
+=== 5. Testing SessionStart hook JSON across platforms ===
+OK: Claude Code SessionStart JSON
+OK: Cursor SessionStart JSON
+OK: SDK/Copilot SessionStart JSON
+=== 6. Checking Pi package & extension ===
+OK: Pi package.json, .pi/extensions/dev-workflow.ts, and pi-tools.md present
+OK: node --test tests/pi/test-pi-extension.mjs passed
+=== 7. Checking Codex App/CLI adaptation & Windows .gitattributes ===
+OK: Codex App/CLI manifest, icons, codex-tools.md, and .gitattributes verified
+=== 8. Testing Plan B evolution (review-lenses, log-metric.py, retro-evolve) ===
+OK: review-lenses.md, retro-evolve, and bounded log-metric.py (log/tail/rotate + 4 invariant rejections) passed
+=== 9. Testing dsh-dev-hub fusion scripts (repo-recon, check-design, verify-basis, gen-report) ===
+OK: dsh-dev-hub fusion scripts (repo-recon, check-design, verify-basis, gen-report) passed
+=== ALL STANDALONE CHECKS PASSED ===
+Cloning https://github.com/obra/superpowers.git (main)...
+Vendored upstream skill: brainstorming
+Vendored upstream skill: dispatching-parallel-agents
+Vendored upstream skill: executing-plans
+Vendored upstream skill: finishing-a-development-branch
+Vendored upstream skill: receiving-code-review
+Vendored upstream skill: requesting-code-review
+Vendored upstream skill: subagent-driven-development
+Vendored upstream skill: systematic-debugging
+Vendored upstream skill: test-driven-development
+Vendored upstream skill: using-git-worktrees
+Vendored upstream skill: verification-before-completion
+Vendored upstream skill: writing-plans
+Rewrote namespace in 15 vendored files.
+Overlayed custom skill: deep-review
+Overlayed custom skill: dev-workflow
+Overlayed custom skill: improving-design
+Overlayed custom skill: legacy-impl
+Overlayed custom skill: retro-evolve
+Overlayed custom skill: save-design
+Applied patch: brainstorming-steps-handoff -> skills/brainstorming/SKILL.md
+Applied patch: brainstorming-legacy-archeology -> skills/brainstorming/SKILL.md
+Applied patch: brainstorming-hard-gate -> skills/brainstorming/SKILL.md
+Applied patch: implementer-strict-scope-lock -> skills/subagent-driven-development/implementer-prompt.md
+Applied patch: finishing-branch-pr-design-link -> skills/finishing-a-development-branch/SKILL.md
+Updated upstream.lock -> 522986dabe61efd8bee711a6ffe30df679cf6195
