@@ -13,7 +13,7 @@
 | 平台 / 工具 | 适配文件 | 自动注入 / 触发机制 | 并发多 Agent 支持 | Windows 注意事项 |
 | :--- | :--- | :--- | :--- | :--- |
 | **Pi Harness** | `package.json` + `.pi/extensions/dev-workflow.ts` + `references/pi-tools.md` | Pi 原生 Extension（`session_start` / `session_compact` / `context`） | 配合 `pi-subagents` 并发，否则自动降级顺序多视角 | 原生 Node 运行，**无需 Git Bash** |
-| **Codex (App / CLI)** | `.codex-plugin/plugin.json` + `.agents/plugins/marketplace.json` + `references/codex-tools.md` + `assets/` | Codex 插件系统加载 `skills/` + App 展示元数据 | 在 `~/.codex/config.toml` 开启 `multi_agent = true` 后使用 `spawn_agent` 并发 | Codex App 沙盒 detached HEAD 时自动输出可复制的 PR 模板与 Design 摘要 |
+| **Codex (App / CLI)** | `.codex-plugin/plugin.json` + `hooks/hooks-codex.json` + `.agents/plugins/marketplace.json` + `references/codex-tools.md` + `assets/` | `SessionStart` Hook（启动、恢复、清空、压缩、分叉）自动注入总控路由；需在 Codex 审核并信任插件 Hook | 在 `~/.codex/config.toml` 开启 `multi_agent = true` 后使用 `spawn_agent` 并发 | Codex App 沙盒 detached HEAD 时自动输出可复制的 PR 模板与 Design 摘要 |
 | **Cursor** | `.cursor-plugin/{plugin,marketplace}.json` + `hooks/hooks-cursor.json` | `sessionStart` Hook 自动注入总控路由 | 原生 Subagent 并发 | 需安装 Git for Windows 以运行 `sessionStart` Hook |
 | **Claude Code** | `.claude-plugin/{plugin,marketplace}.json` + `hooks/hooks.json` | `SessionStart` Hook 自动注入总控路由 | 原生 Subagent 并发 | 需安装 Git for Windows 以运行 `SessionStart` Hook |
 | **Gemini CLI** | `gemini-extension.json` + `GEMINI.md` | 扩展上下文文件自动加载 `dev-workflow/SKILL.md` | 按当前版本子代理能力或自动降级 | 原生支持 |
@@ -37,7 +37,7 @@ pi -e C:\Users\<你的用户名>\.agent-plugins\dev-workflow
 - 如需在 Pi 中开启 `improving-design`（D1–D3）与 `deep-review`（R3）的真正并发多 Agent，建议同时安装 `pi-subagents`。
 
 ### 2. Codex (App / CLI)
-- **安装插件**：将目录推送到 GitHub 后在 Codex 插件市场添加，或按本地插件/marketplace 方式指向该目录（已完整包含 `.codex-plugin/plugin.json`、`interface` 展示元数据、图标资源和 `.agents/plugins/marketplace.json`）。
+- **安装插件**：将目录推送到 GitHub 后在 Codex 插件市场添加，或按本地插件/marketplace 方式指向该目录（已完整包含 `.codex-plugin/plugin.json`、`interface` 展示元数据、图标资源和 `.agents/plugins/marketplace.json`）。安装或更新后，在 CLI 使用 `/hooks`、在桌面应用打开 **Settings > Hooks**（也可用输入框中的 **Review hooks**），审核并信任 Dev Workflow 的 Hook。Hook 在启动、恢复、清空、压缩和分叉会话时注入工作流路由；它指导模型使用工作流，不替代澄清需求或保证执行完全部流程。Windows 通过 Git for Windows 的 Bash 运行脚本。
 - **开启并发多 Agent（强烈推荐）**：在 `~/.codex/config.toml` 中添加以下配置，让 `improving-design` 和 `deep-review`（R3）真正通过 `spawn_agent {fork_turns: "none"}` 并发执行并控制子代理成本：
 
 ```toml

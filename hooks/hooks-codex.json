@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear|compact|fork",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "env DEV_WORKFLOW_CLIENT=codex \"${PLUGIN_ROOT}/hooks/run-hook.cmd\" session-start",
+            "commandWindows": "cmd.exe /d /c \"set DEV_WORKFLOW_CLIENT=codex&& \"${PLUGIN_ROOT}/hooks/run-hook.cmd\" session-start\"",
+            "statusMessage": "Loading Dev Workflow",
+            "async": false
+          }
+        ]
+      }
+    ]
+  }
+}
