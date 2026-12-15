@@ -20,6 +20,7 @@ What problem are we solving and why now? What does success look like?
 ## 3. Current State & Isolation Seam *(Mandatory in Legacy Mode)*
 - **Existing Flow & Key Files:** `path/to/file.ext` (list verified callers, entry points, cron/MQ/config hooks)
 - **Hidden Invariants / Legacy Contracts:** ...
+- **Assertion Evidence:** any "unreachable / impossible / existing behavior unchanged" claim MUST carry either a trigger enumeration (`who, under what condition, can reach this`) or a runnable command. An unproven assertion becomes an input later reviewers cite as fact.
 - **Planned Seam:** Where new logic attaches so legacy code changes stay minimal.
 
 ## 4. Approaches Considered

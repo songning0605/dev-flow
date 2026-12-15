@@ -45,6 +45,12 @@ feat(<scope>): <concise summary>
 Design: <relative-path-to-design-doc-or-url>
 ```
 
+### 4. Post-Review Change Lock
+A review verdict covers exactly the tree it was dispatched against. Any code change after that verdict (hotfix, review follow-up, amend) **invalidates the review**, not just the verification stamp:
+- Never amend/ship a post-review fix into an already-reviewed commit without re-dispatching reviewers, scaled to the blast radius (shared / cross-repo component or public contract => a full `R`-level pass, never "trivial").
+- Re-stamp only together with a reviewer dispatch, and print `[Review Stamp] reviewed=<HEAD_SHA>` so "verified" is never read as "reviewed".
+- Any commit-message claim such as "behavior unchanged" / "zero impact" / "只影响渲染" MUST carry a reproducible command or be deleted. An unverifiable "no impact" claim is how scope bleed ships.
+
 ## Escalation Signals to Pass to `dev-workflow:deep-review`
 
 Track these 3 boolean flags during implementation and pass them to `dev-workflow:deep-review`:

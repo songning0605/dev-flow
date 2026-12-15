@@ -56,7 +56,7 @@ Once all `N` agents return:
 - If there are **Trade-Off** items, wait for their decision before finalizing.
 - If there are only **Must-Fix** items (and they are clear), apply them directly or confirm briefly, then:
   1. Update `DESIGN_PATH` in place.
-  2. Append every adopted change AND every intentionally rejected major suggestion to **Section 8: Decision Log** (so PR reviewers see what was considered and why).
+  2. Append every adopted change AND every intentionally rejected major suggestion to **Section 9: Decision Log** (so PR reviewers see what was considered and why).
   3. **Re-run the design gate and refresh `Basis Hash`** (the hash covers Intent, Goals, Detailed Design, Verification and Scope Lock — all of which this step just edited, so the header hash is stale by construction):
      ```bash
      python <plugin-root>/scripts/check-design.py <DESIGN_PATH>
