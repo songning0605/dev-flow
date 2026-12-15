@@ -154,7 +154,37 @@ def check_codex_adaptation() -> None:
     assert (PLUGIN_ROOT / iface["logo"]).is_file(), f"Missing logo: {iface['logo']}"
     assert (PLUGIN_ROOT / "skills" / "dev-workflow" / "references" / "codex-tools.md").is_file()
     assert (PLUGIN_ROOT / ".gitattributes").is_file()
-    print("OK: Codex App/CLI manifest, icons, codex-tools.md, and .gitattributes verified")
+    hook_file = codex_pkg.get("hooks")
+    assert hook_file == "./hooks/hooks-codex.json", "Codex manifest must select its dedicated hook config"
+    hooks = json.loads((PLUGIN_ROOT / hook_file).read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    assert len(hooks) == 1
+    assert hooks[0]["matcher"] == "startup|resume|clear|compact|fork"
+    handlers = hooks[0]["hooks"]
+    assert len(handlers) == 1
+    handler = handlers[0]
+    assert handler["type"] == "command"
+    assert handler["async"] is False
+    for command in (handler["command"], handler["commandWindows"]):
+        assert "DEV_WORKFLOW_CLIENT=codex" in command
+        assert "${PLUGIN_ROOT}" in command and "session-start" in command
+    for event_source in ("startup", "resume", "clear", "compact", "fork"):
+        assert event_source in hooks[0]["matcher"].split("|")
+    print("OK: Codex App/CLI manifest, lifecycle hook, icons, codex-tools.md, and .gitattributes verified")
+
+    # Codex sets PLUGIN_ROOT and consumes hookEventName/additionalContext. Its
+    # hook must not emit the generic/SDK shape or require Claude's Skill tool.
+    out = run_hook({"DEV_WORKFLOW_CLIENT": "codex", "PLUGIN_ROOT": str(PLUGIN_ROOT), "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT)})
+    if out:
+        data = json.loads(out)
+        assert "hookSpecificOutput" in data, "Codex picked wrong SessionStart JSON shape"
+        ctx = data["hookSpecificOutput"]["additionalContext"]
+        assert data["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+        assert "dev-workflow-context" in ctx
+        assert "Read the relevant bundled skill files" in ctx
+        assert "Invoke atomic skills via the Skill tool" not in ctx
+        print("OK: Codex SessionStart JSON with PLUGIN_ROOT")
+    elif platform.system() == "Windows":
+        print("SKIP: Codex hook runtime check (Git Bash unavailable)")
 
 
 

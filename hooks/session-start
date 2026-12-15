@@ -30,13 +30,22 @@ escape_for_json() {
 }
 
 escape_for_json "$workflow_content"
-session_context="<EXTREMELY_IMPORTANT>\nYou have the standalone 'dev-workflow' plugin active (zero external dependencies; all core engineering skills are bundled under the 'dev-workflow:' namespace).\n\n**Below is the full content of 'dev-workflow' — your self-contained atomic workflow router and depth calibrator. It takes precedence over superpowers' default hard-coded stage transitions (such as brainstorming jumping directly to writing-plans). Invoke atomic skills via the Skill tool as directed:**\n\n${workflow_escaped}\n</EXTREMELY_IMPORTANT>"
 
 emit_json() {
   trap '' PIPE
   # shellcheck disable=SC2059
   printf "$@" 2>/dev/null || true
 }
+
+# Codex has no Claude-style Skill tool. Tell it to read the workflow and bundled
+# skill files directly; its SessionStart output uses hookSpecificOutput.
+if [ "${DEV_WORKFLOW_CLIENT:-}" = "codex" ]; then
+  session_context="<dev-workflow-context>\nThe Dev Workflow plugin is enabled. Follow its router below when the user asks for a design or implementation change. Read the relevant bundled skill files before following them, and honor any user-requested depth or opt-out.\n\n${workflow_escaped}\n</dev-workflow-context>"
+  emit_json '{\n  "hookSpecificOutput": {\n    "hookEventName": "SessionStart",\n    "additionalContext": "%s"\n  }\n}\n' "$session_context"
+  exit 0
+fi
+
+session_context="<EXTREMELY_IMPORTANT>\nYou have the standalone 'dev-workflow' plugin active (zero external dependencies; all core engineering skills are bundled under the 'dev-workflow:' namespace).\n\n**Below is the full content of 'dev-workflow' — your self-contained atomic workflow router and depth calibrator. It takes precedence over superpowers' default hard-coded stage transitions (such as brainstorming jumping directly to writing-plans). Invoke atomic skills via the Skill tool as directed:**\n\n${workflow_escaped}\n</EXTREMELY_IMPORTANT>"
 
 if [ -n "${CURSOR_PLUGIN_ROOT:-}" ]; then
   emit_json '{\n  "additional_context": "%s"\n}\n' "$session_context"
